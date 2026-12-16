@@ -25,7 +25,7 @@ export function loadConfig(env = process.env) {
   const mongoUri = env.MONGO_URI?.trim();
   const botToken = env.BOT_TOKEN?.trim();
   const adminId = Number(env.ADMIN_ID);
-  const port = Number(env.PORT) || 3000;
+  const port = Number(env.PORT || env.SERVER_PORT) || 3000;
 
   if (!mongoUri) throw new Error('Missing MONGO_URI');
   if (!botToken) throw new Error('Missing BOT_TOKEN');
@@ -37,6 +37,11 @@ export function loadConfig(env = process.env) {
 }
 
 async function main() {
+  try {
+    process.loadEnvFile?.();
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
   const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
   const config = loadConfig();
 
