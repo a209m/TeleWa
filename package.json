@@ -2,6 +2,7 @@
   "name": "telewa",
   "version": "1.0.0",
   "description": "Lightweight multi-account WhatsApp-to-Telegram media-only backup bridge",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "main": "src/index.js",
   "engines": {

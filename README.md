@@ -188,3 +188,11 @@ Send `/accounts` in private chat (or tap **`My Accounts`** from `/start`) to vie
 | Saved contact names are missing for an account linked earlier | Open `/accounts` in Telegram and tap **`Re-link`** once — re-pairing imports your saved contact list into MongoDB. |
 | `bad auth : authentication failed` | Verify the DB user password in MongoDB Atlas **Database Access** matches `MONGO_URI` in `.env` (use letters/numbers only in the password). |
 | Session replaced (`440`) / Logged out (`401`) | Do not run two copies of TeleWa with the same `.env` at once. If logged out from your phone, tap **`Re-link`** in `/accounts`. |
+
+---
+
+## License
+
+TeleWa is open source under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](./LICENSE).
+
+You are free to use, modify, and self-host TeleWa. Anyone who modifies or runs it as a hosted/network service (including any paid service) must make their full source code available under the same AGPL-3.0 license.
