@@ -140,13 +140,62 @@ function splitCaptionParts(headerHtml, rawCaption) {
   return { mediaCaption, overflowTexts };
 }
 
-function buildSizeWarningHtml(senderLabel, mediaInfo) {
+/**
+ * Format timestamp as short 12-hour time (e.g. "5:47 PM") using optional TZ.
+ * @param {number} timestampMs
+ * @param {string} [timeZone]
+ * @returns {string}
+ */
+export function formatShortTime(timestampMs, timeZone = process.env.TZ) {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return '';
+  const date = new Date(timestampMs);
+  const opts = { hour: 'numeric', minute: '2-digit', hour12: true };
+  if (timeZone) {
+    try {
+      return new Intl.DateTimeFormat('en-US', { ...opts, timeZone }).format(date);
+    } catch {
+      // Invalid TZ env value -> fall back to host timezone.
+    }
+  }
+  return new Intl.DateTimeFormat('en-US', opts).format(date);
+}
+
+function resolveSenderDisplay(senderLabel, fromMe) {
+  const isOutgoing = Boolean(fromMe) || senderLabel === '[You]';
+  return {
+    icon: isOutgoing ? '📤' : '📥',
+    displayName: isOutgoing ? 'You' : senderLabel || 'Unknown',
+  };
+}
+
+/**
+ * Format clean Telegram HTML header showing direction icon, sender label, and short time.
+ */
+export function formatMediaHeaderHtml({
+  senderLabel,
+  fromMe = false,
+  timestampMs,
+  timeZone,
+} = {}) {
+  const { icon, displayName } = resolveSenderDisplay(senderLabel, fromMe);
+  const timeStr = timestampMs ? formatShortTime(timestampMs, timeZone) : '';
+  return timeStr
+    ? `${icon} <b>${escapeHtml(displayName)}</b> · ${escapeHtml(timeStr)}`
+    : `${icon} <b>${escapeHtml(displayName)}</b>`;
+}
+
+function buildSizeWarningHtml({ senderLabel, fromMe, timestampMs, mediaInfo }) {
+  const { displayName } = resolveSenderDisplay(senderLabel, fromMe);
+  const timeStr = timestampMs ? formatShortTime(timestampMs) : '';
+  const who = timeStr
+    ? `<b>${escapeHtml(displayName)}</b> (${escapeHtml(timeStr)})`
+    : `<b>${escapeHtml(displayName)}</b>`;
   const sizeLabel =
     mediaInfo.fileLength > 0
       ? `${(mediaInfo.fileLength / (1024 * 1024)).toFixed(1)} MB`
       : '&gt;50 MB';
   let text =
-    `⚠️ <b>${escapeHtml(senderLabel)}</b> sent a file exceeding Telegram's 50 MB limit.\n` +
+    `⚠️ ${who} sent a file exceeding Telegram's 50 MB limit.\n` +
     `File: <code>${escapeHtml(mediaInfo.fileName)}</code> (${sizeLabel})`;
   if (mediaInfo.caption) {
     text += `\n\nCaption:\n${escapeHtml(mediaInfo.caption.slice(0, 3500))}`;
@@ -210,16 +259,24 @@ export function createMediaUploader({
     }
   }
 
-  async function sendMediaToTopic({ chatId, topicId, mediaInfo, senderLabel }) {
+  async function sendMediaToTopic({
+    chatId,
+    topicId,
+    mediaInfo,
+    senderLabel,
+    fromMe = false,
+    timestampMs,
+  }) {
     if (mediaInfo.fileLength > MAX_TG_FILE_BYTES) {
-      await bot.api.sendMessage(chatId, buildSizeWarningHtml(senderLabel, mediaInfo), {
-        message_thread_id: topicId,
-        parse_mode: 'HTML',
-      });
+      await bot.api.sendMessage(
+        chatId,
+        buildSizeWarningHtml({ senderLabel, fromMe, timestampMs, mediaInfo }),
+        { message_thread_id: topicId, parse_mode: 'HTML' },
+      );
       return;
     }
 
-    const headerHtml = `<b>${escapeHtml(senderLabel)}</b>`;
+    const headerHtml = formatMediaHeaderHtml({ senderLabel, fromMe, timestampMs });
     const { mediaCaption, overflowTexts } = splitCaptionParts(
       headerHtml,
       mediaInfo.caption,
@@ -265,7 +322,7 @@ export function createMediaUploader({
         if (isTooLargeError(err, tooLargeErr)) {
           await bot.api.sendMessage(
             chatId,
-            buildSizeWarningHtml(senderLabel, mediaInfo),
+            buildSizeWarningHtml({ senderLabel, fromMe, timestampMs, mediaInfo }),
             { message_thread_id: topicId, parse_mode: 'HTML' },
           );
           return;

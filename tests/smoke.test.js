@@ -5,9 +5,14 @@ import { proto } from '@whiskeysockets/baileys';
 import { Bot } from 'grammy';
 import { useMongoAuthState } from '../src/authStore.js';
 import {
+  TOPIC_COLOR_DM,
+  TOPIC_COLOR_GROUP,
+  TOPIC_COLOR_STICKERS,
   createBridge,
   extractPhoneNumber,
   formatPersonLabel,
+  formatTopicTitle,
+  shouldRenameTopic,
 } from '../src/bridge.js';
 import { createKeepAliveServer } from '../src/index.js';
 import {
@@ -15,6 +20,7 @@ import {
   MAX_TG_PHOTO_BYTES,
   createMediaUploader,
   extractMediaInfo,
+  formatMediaHeaderHtml,
 } from '../src/media.js';
 import { createTgBot } from '../src/tgBot.js';
 import {
@@ -126,10 +132,15 @@ function createMockDb() {
 function createMockBot(overrides = {}) {
   const calls = [];
   const api = {
-    async createForumTopic(chatId, name) {
-      calls.push({ method: 'createForumTopic', chatId, name });
-      if (overrides.createForumTopic) return overrides.createForumTopic(chatId, name);
+    async createForumTopic(chatId, name, opts) {
+      calls.push({ method: 'createForumTopic', chatId, name, opts });
+      if (overrides.createForumTopic) return overrides.createForumTopic(chatId, name, opts);
       return { message_thread_id: 100 + calls.length, name };
+    },
+    async editForumTopic(chatId, topicId, opts) {
+      calls.push({ method: 'editForumTopic', chatId, topicId, opts });
+      if (overrides.editForumTopic) return overrides.editForumTopic(chatId, topicId, opts);
+      return true;
     },
     async sendMessage(chatId, text, opts) {
       calls.push({ method: 'sendMessage', chatId, text, opts });
@@ -342,6 +353,31 @@ test('bridge & media: media-only gate, broadcasts, wrapped media, LID, >10MB pho
     '@alice_w',
   );
   assert.equal(formatPersonLabel({}), 'Unknown');
+  assert.equal(formatTopicTitle('dm', '+201012345678'), '👤 +201012345678');
+  assert.equal(formatTopicTitle('group', 'Friends'), '👥 Friends');
+  assert.equal(formatTopicTitle('stickers', 'anything'), '✨ Stickers');
+  assert.equal(shouldRenameTopic('201122367291', '👤 Mahmoud (+201122367291)'), true);
+  assert.equal(shouldRenameTopic('👤 +2011', '👤 Unknown'), false);
+  assert.equal(shouldRenameTopic('👤 Mahmoud (+2011)', '👤 +2011'), false);
+  assert.equal(shouldRenameTopic('👤 Mahmoud (+2011)', '👤 Mahmoud (+2011)'), false);
+  assert.match(
+    formatMediaHeaderHtml({
+      senderLabel: 'Alice',
+      fromMe: false,
+      timestampMs: 1700000000000,
+      timeZone: 'UTC',
+    }),
+    /^📥 <b>Alice<\/b> · \d{1,2}:\d{2} (AM|PM)$/,
+  );
+  assert.match(
+    formatMediaHeaderHtml({
+      senderLabel: '[You]',
+      fromMe: true,
+      timestampMs: 1700000000000,
+      timeZone: 'UTC',
+    }),
+    /^📤 <b>You<\/b> · \d{1,2}:\d{2} (AM|PM)$/,
+  );
 
   // 1. Text-only & reply-text messages must be ignored before creating any topic.
   await bridge.handleIncomingMessage(phone, sock, {
@@ -363,9 +399,10 @@ test('bridge & media: media-only gate, broadcasts, wrapped media, LID, >10MB pho
   });
   assert.equal(bot.calls.length, 0);
 
-  // 2. Unsaved DM with phone uses +number for topic title & caption, recovers 400 thread-not-found.
+  // 2. Unsaved DM with phone uses "👤 +number" (blue) & clean direction+time caption, recovers 400 thread-not-found.
   await bridge.handleIncomingMessage(phone, sock, {
     key: { remoteJid: '201111111111@s.whatsapp.net', fromMe: false },
+    messageTimestamp: 1700000000,
     pushName: 'Alice',
     message: {
       viewOnceMessageV2: {
@@ -377,12 +414,13 @@ test('bridge & media: media-only gate, broadcasts, wrapped media, LID, >10MB pho
   });
   const topicsCreated = bot.calls.filter((c) => c.method === 'createForumTopic');
   assert.equal(topicsCreated.length, 2);
-  assert.equal(topicsCreated[0].name, '+201111111111');
+  assert.equal(topicsCreated[0].name, '👤 +201111111111');
+  assert.equal(topicsCreated[0].opts?.icon_color, TOPIC_COLOR_DM);
   const photoCall = bot.calls.find((c) => c.method === 'sendPhoto');
   assert.ok(photoCall);
-  assert.match(photoCall.opts.caption, /<b>\+201111111111<\/b>\nSee this/);
+  assert.match(photoCall.opts.caption, /^📥 <b>\+201111111111<\/b> · .+\nSee this/);
 
-  // 3. Saved contact + partial contacts.update preserves saved name, formats "Bob Contact (+201555555555)".
+  // 3. Saved contact burst: creates 1 DM topic (blue) + 1 shared "✨ Stickers" topic (yellow), reuses Stickers.
   await bridge.upsertContacts(phone, [
     { id: '201555555555@s.whatsapp.net', lid: '99999999@lid', name: 'Bob Contact' },
   ]);
@@ -397,6 +435,7 @@ test('bridge & media: media-only gate, broadcasts, wrapped media, LID, >10MB pho
         remoteJidAlt: '201555555555@s.whatsapp.net',
         fromMe: true,
       },
+      messageTimestamp: 1700000000,
       message: {
         ephemeralMessage: {
           message: { videoMessage: { mimetype: 'video/mp4', fileLength: 16, caption: 'My vid' } },
@@ -409,6 +448,7 @@ test('bridge & media: media-only gate, broadcasts, wrapped media, LID, >10MB pho
         remoteJidAlt: '201555555555@s.whatsapp.net',
         fromMe: false,
       },
+      messageTimestamp: 1700000000,
       pushName: 'Bob',
       message: { audioMessage: { mimetype: 'audio/ogg; codecs=opus', ptt: true, fileLength: 16 } },
     }),
@@ -418,6 +458,7 @@ test('bridge & media: media-only gate, broadcasts, wrapped media, LID, >10MB pho
         remoteJidAlt: '201555555555@s.whatsapp.net',
         fromMe: false,
       },
+      messageTimestamp: 1700000000,
       pushName: 'Bob',
       message: {
         imageMessage: { mimetype: 'image/png', fileLength: MAX_TG_PHOTO_BYTES + 100 },
@@ -429,6 +470,7 @@ test('bridge & media: media-only gate, broadcasts, wrapped media, LID, >10MB pho
         remoteJidAlt: '201555555555@s.whatsapp.net',
         fromMe: false,
       },
+      messageTimestamp: 1700000000,
       pushName: 'Bob',
       message: {
         documentWithCaptionMessage: {
@@ -450,15 +492,48 @@ test('bridge & media: media-only gate, broadcasts, wrapped media, LID, >10MB pho
   ]);
 
   const burstTopics = bot.calls.filter((c) => c.method === 'createForumTopic');
-  assert.equal(burstTopics.length, 1);
-  assert.equal(burstTopics[0].name, 'Bob Contact (+201555555555)');
+  assert.equal(burstTopics.length, 2);
+  const dmBurstTopic = burstTopics.find((t) => t.name === '👤 Bob Contact (+201555555555)');
+  const stickerTopic = burstTopics.find((t) => t.name === '✨ Stickers');
+  assert.ok(dmBurstTopic);
+  assert.equal(dmBurstTopic.opts?.icon_color, TOPIC_COLOR_DM);
+  assert.ok(stickerTopic);
+  assert.equal(stickerTopic.opts?.icon_color, TOPIC_COLOR_STICKERS);
   const videoCall = bot.calls.find((c) => c.method === 'sendVideo');
-  assert.match(videoCall.opts.caption, /<b>\[You\]<\/b>/);
+  assert.match(videoCall.opts.caption, /^📤 <b>You<\/b> · /);
   const voiceCall = bot.calls.find((c) => c.method === 'sendVoice');
-  assert.match(voiceCall.opts.caption, /<b>Bob Contact \(\+201555555555\)<\/b>/);
+  assert.match(voiceCall.opts.caption, /^📥 <b>Bob Contact \(\+201555555555\)<\/b> · /);
   assert.equal(bot.calls.filter((c) => c.method === 'sendDocument').length, 2); // >10MB image + PDF doc
   const stickerCall = bot.calls.find((c) => c.method === 'sendSticker');
   assert.equal(stickerCall.opts.caption, undefined);
+
+  // Second sticker from another chat reuses shared "✨ Stickers" topic (0 new topics).
+  bot.calls.length = 0;
+  await bridge.handleIncomingMessage(phone, sock, {
+    key: { remoteJid: '201111111111@s.whatsapp.net', fromMe: false },
+    message: { stickerMessage: { mimetype: 'image/webp', fileLength: 16 } },
+  });
+  assert.equal(bot.calls.filter((c) => c.method === 'createForumTopic').length, 0);
+  assert.equal(bot.calls.filter((c) => c.method === 'sendSticker').length, 1);
+
+  // Group message uses purple "👥 Friends Group" topic + clean sender caption.
+  bot.calls.length = 0;
+  await bridge.handleIncomingMessage(phone, sock, {
+    key: {
+      remoteJid: '1203630123@g.us',
+      participant: '201555555555@s.whatsapp.net',
+      fromMe: false,
+    },
+    messageTimestamp: 1700000000,
+    message: { imageMessage: { mimetype: 'image/jpeg', fileLength: 16 } },
+  });
+  const grpTopic = bot.calls.find((c) => c.method === 'createForumTopic');
+  assert.equal(grpTopic.name, '👥 Friends Group');
+  assert.equal(grpTopic.opts?.icon_color, TOPIC_COLOR_GROUP);
+  assert.match(
+    bot.calls.find((c) => c.method === 'sendPhoto').opts.caption,
+    /^📥 <b>Bob Contact \(\+201555555555\)<\/b> · /,
+  );
 
   // 3b. LID-only with no PN falls back to @username or pushName (never raw LID digits).
   await bridge.upsertContacts(phone, [{ id: '44444444@lid', username: 'lid_user' }]);
@@ -468,8 +543,8 @@ test('bridge & media: media-only gate, broadcasts, wrapped media, LID, >10MB pho
     pushName: 'Lid Display',
     message: { imageMessage: { mimetype: 'image/jpeg', fileLength: 16 } },
   });
-  assert.equal(bot.calls.find((c) => c.method === 'createForumTopic').name, '@lid_user');
-  assert.match(bot.calls.find((c) => c.method === 'sendPhoto').opts.caption, /<b>@lid_user<\/b>/);
+  assert.equal(bot.calls.find((c) => c.method === 'createForumTopic').name, '👤 @lid_user');
+  assert.match(bot.calls.find((c) => c.method === 'sendPhoto').opts.caption, /^📥 <b>@lid_user<\/b> · /);
 
   // 3c. LID-only resolved via sock.signalRepository.lidMapping.getPNForLID matches saved PN contact.
   await bridge.upsertContacts(phone, [{ id: '201777777777@s.whatsapp.net', name: 'Sara' }]);
@@ -491,12 +566,47 @@ test('bridge & media: media-only gate, broadcasts, wrapped media, LID, >10MB pho
   });
   assert.equal(
     bot.calls.find((c) => c.method === 'createForumTopic').name,
-    'Sara (+201777777777)',
+    '👤 Sara (+201777777777)',
   );
   assert.match(
     bot.calls.find((c) => c.method === 'sendPhoto').opts.caption,
-    /<b>Sara \(\+201777777777\)<\/b>/,
+    /^📥 <b>Sara \(\+201777777777\)<\/b> · /,
   );
+
+  // 3d. Auto-rename existing legacy topic once when better title becomes available.
+  const legacyKey = `${phone}:${groupId}:201122367291@s.whatsapp.net`;
+  await db.topics.updateOne(
+    { _id: legacyKey },
+    {
+      $set: {
+        phone,
+        tgGroupChatId: groupId,
+        waJid: '201122367291@s.whatsapp.net',
+        tgTopicId: 777,
+        title: '201122367291',
+      },
+    },
+    { upsert: true },
+  );
+  await bridge.upsertContacts(phone, [{ id: '201122367291@s.whatsapp.net', name: 'Mahmoud' }]);
+  bot.calls.length = 0;
+  await bridge.handleIncomingMessage(phone, sock, {
+    key: { remoteJid: '201122367291@s.whatsapp.net', fromMe: false },
+    message: { imageMessage: { mimetype: 'image/jpeg', fileLength: 16 } },
+  });
+  await bridge.handleIncomingMessage(phone, sock, {
+    key: { remoteJid: '201122367291@s.whatsapp.net', fromMe: false },
+    message: { imageMessage: { mimetype: 'image/jpeg', fileLength: 16 } },
+  });
+  const renameCalls = bot.calls.filter((c) => c.method === 'editForumTopic');
+  assert.equal(renameCalls.length, 1);
+  assert.deepEqual(renameCalls[0], {
+    method: 'editForumTopic',
+    chatId: groupId,
+    topicId: 777,
+    opts: { name: '👤 Mahmoud (+201122367291)' },
+  });
+  assert.equal((await db.topics.findOne({ _id: legacyKey })).title, '👤 Mahmoud (+201122367291)');
 
   // 4. fileLength > 50MB skips download and sends warning text.
   bot.calls.length = 0;

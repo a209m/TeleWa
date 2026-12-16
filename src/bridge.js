@@ -1,6 +1,39 @@
 import { extractMediaInfo } from './media.js';
 import { AsyncFifoQueue, BoundedLRU, QueueFullError } from './utils.js';
 
+export const TOPIC_COLOR_DM = 0x6FB9F0;
+export const TOPIC_COLOR_GROUP = 0xCB86DB;
+export const TOPIC_COLOR_STICKERS = 0xFFD67E;
+export const STICKERS_TOPIC_JID = '__stickers__';
+export const STICKERS_TOPIC_TITLE = '✨ Stickers';
+
+/**
+ * Format Telegram Forum Topic title with prefix icon based on chat kind.
+ */
+export function formatTopicTitle(kind, rawLabel) {
+  if (kind === 'stickers') return STICKERS_TOPIC_TITLE;
+  const base = String(rawLabel || '').trim() || 'WhatsApp Chat';
+  const prefix = kind === 'group' ? '👥 ' : '👤 ';
+  const titled = base.startsWith(prefix) ? base : `${prefix}${base}`;
+  return titled.slice(0, 128);
+}
+
+/**
+ * Return true only when nextTitle strictly improves an existing topic title.
+ */
+export function shouldRenameTopic(currentTitle, nextTitle) {
+  if (!nextTitle || nextTitle === currentTitle) return false;
+  if (nextTitle === '👤 Unknown') return false;
+  if (
+    currentTitle?.startsWith('👤 ') &&
+    currentTitle.includes('(') &&
+    !nextTitle.includes('(')
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Strip WhatsApp multi-device suffix (e.g. `2010:4@s.whatsapp.net` -> `2010@s.whatsapp.net`).
  * @param {string | null | undefined} jid
@@ -241,10 +274,36 @@ export function createBridge({ db, bot, mediaUploader, logger }) {
     };
   }
 
-  async function resolveTopic(phone, tgGroupChatId, canonicalJid, getTitle) {
+  async function maybeRenameTopic(key, tgGroupChatId, topicId, desiredTitle) {
+    try {
+      await bot.api.editForumTopic?.(tgGroupChatId, topicId, { name: desiredTitle });
+    } catch (err) {
+      const desc = err?.description || err?.message || '';
+      if (!/TOPIC_NOT_MODIFIED/i.test(desc)) {
+        logger?.warn({ err, tgGroupChatId, topicId }, 'Failed renaming forum topic');
+        return;
+      }
+    }
+    topicCache.set(key, { topicId, title: desiredTitle });
+    await db.topics
+      .updateOne(
+        { _id: key },
+        { $set: { title: desiredTitle, updatedAt: new Date() } },
+      )
+      .catch(() => {});
+  }
+
+  async function resolveTopic(phone, tgGroupChatId, canonicalJid, { getTitle, iconColor }) {
     const key = `${phone}:${tgGroupChatId}:${canonicalJid}`;
     const cached = topicCache.get(key);
-    if (cached) return cached;
+    if (cached) {
+      const desiredTitle =
+        String((await getTitle()) || canonicalJid).slice(0, 128) || 'WhatsApp Chat';
+      if (shouldRenameTopic(cached.title, desiredTitle)) {
+        await maybeRenameTopic(key, tgGroupChatId, cached.topicId, desiredTitle);
+      }
+      return cached.topicId;
+    }
 
     if (topicLocks.has(key)) {
       return topicLocks.get(key);
@@ -253,13 +312,23 @@ export function createBridge({ db, bot, mediaUploader, logger }) {
     const promise = (async () => {
       const existing = await db.topics.findOne({ _id: key });
       if (existing?.tgTopicId) {
-        topicCache.set(key, existing.tgTopicId);
+        const currentTitle = existing.title || '';
+        topicCache.set(key, { topicId: existing.tgTopicId, title: currentTitle });
+        const desiredTitle =
+          String((await getTitle()) || canonicalJid).slice(0, 128) || 'WhatsApp Chat';
+        if (shouldRenameTopic(currentTitle, desiredTitle)) {
+          await maybeRenameTopic(key, tgGroupChatId, existing.tgTopicId, desiredTitle);
+        }
         return existing.tgTopicId;
       }
 
       const rawTitle = await getTitle();
       const topicTitle = String(rawTitle || canonicalJid).slice(0, 128) || 'WhatsApp Chat';
-      const created = await bot.api.createForumTopic(tgGroupChatId, topicTitle);
+      const created = await bot.api.createForumTopic(
+        tgGroupChatId,
+        topicTitle,
+        iconColor ? { icon_color: iconColor } : undefined,
+      );
       const topicId = created.message_thread_id;
 
       await db.topics.updateOne(
@@ -277,7 +346,7 @@ export function createBridge({ db, bot, mediaUploader, logger }) {
         { upsert: true },
       );
 
-      topicCache.set(key, topicId);
+      topicCache.set(key, { topicId, title: topicTitle });
       return topicId;
     })().finally(() => {
       topicLocks.delete(key);
@@ -300,9 +369,15 @@ export function createBridge({ db, bot, mediaUploader, logger }) {
     if (!tgGroupChatId) return;
 
     const isGroup = remoteJid.endsWith('@g.us');
+    const isSticker = mediaInfo.type === 'stickerMessage';
+    const rawTs = Number(msg.messageTimestamp ?? 0);
+    const timestampMs =
+      Number.isFinite(rawTs) && rawTs > 0 ? (rawTs > 1e12 ? rawTs : rawTs * 1000) : Date.now();
+
     let canonicalJid = normalizeJidBase(remoteJid);
     let senderLabel = '[You]';
     let getTitle;
+    let iconColor = TOPIC_COLOR_DM;
 
     if (isGroup) {
       if (!msg.key.fromMe) {
@@ -313,7 +388,8 @@ export function createBridge({ db, bot, mediaUploader, logger }) {
         });
         senderLabel = sender.label;
       }
-      getTitle = () => getGroupTitle(phone, sock, remoteJid);
+      iconColor = TOPIC_COLOR_GROUP;
+      getTitle = async () => formatTopicTitle('group', await getGroupTitle(phone, sock, remoteJid));
     } else {
       const partner = await resolvePersonIdentity(phone, sock, {
         primaryJid: remoteJid,
@@ -322,32 +398,42 @@ export function createBridge({ db, bot, mediaUploader, logger }) {
       });
       canonicalJid = partner.canonicalJid;
       senderLabel = msg.key.fromMe ? '[You]' : partner.label;
-      getTitle = () => partner.label;
+      getTitle = () => formatTopicTitle('dm', partner.label);
+    }
+
+    if (isSticker) {
+      canonicalJid = STICKERS_TOPIC_JID;
+      iconColor = TOPIC_COLOR_STICKERS;
+      getTitle = () => STICKERS_TOPIC_TITLE;
     }
 
     const topicKey = `${phone}:${tgGroupChatId}:${canonicalJid}`;
 
     try {
       await sendQueue.enqueue(String(tgGroupChatId), async () => {
-        let topicId = await resolveTopic(phone, tgGroupChatId, canonicalJid, getTitle);
+        let topicId = await resolveTopic(phone, tgGroupChatId, canonicalJid, {
+          getTitle,
+          iconColor,
+        });
+        const sendPayload = {
+          chatId: tgGroupChatId,
+          topicId,
+          mediaInfo,
+          senderLabel,
+          fromMe: Boolean(msg.key.fromMe),
+          timestampMs,
+        };
         try {
-          await mediaUploader.sendMediaToTopic({
-            chatId: tgGroupChatId,
-            topicId,
-            mediaInfo,
-            senderLabel,
-          });
+          await mediaUploader.sendMediaToTopic(sendPayload);
         } catch (err) {
           if (!isThreadNotFoundError(err)) throw err;
           topicCache.del(topicKey);
           await db.topics.deleteOne({ _id: topicKey });
-          topicId = await resolveTopic(phone, tgGroupChatId, canonicalJid, getTitle);
-          await mediaUploader.sendMediaToTopic({
-            chatId: tgGroupChatId,
-            topicId,
-            mediaInfo,
-            senderLabel,
+          topicId = await resolveTopic(phone, tgGroupChatId, canonicalJid, {
+            getTitle,
+            iconColor,
           });
+          await mediaUploader.sendMediaToTopic({ ...sendPayload, topicId });
         }
       });
     } catch (err) {

@@ -6,7 +6,12 @@ TeleWa automatically saves **all sent and received WhatsApp media** (photos, vid
 
 - **Media-Only Mode:** Plain text messages are skipped to keep your Telegram backup clean; media captions are preserved.
 - **Read-Only WhatsApp Safety:** TeleWa never sends WhatsApp messages on your behalf, minimizing account restriction risks.
-- **Organized by Chat (Telegram Topics):** Each WhatsApp contact or group gets its own dedicated Topic automatically.
+- **Color-Coded & Organized Topics:**
+  - `👤` **Blue topics** for Private Chats (`👤 Name (+201012345678)`)
+  - `👥` **Purple topics** for WhatsApp Groups (`👥 Group Name`)
+  - `✨ Stickers` **Yellow shared topic** for all stickers so they never clutter chat topics
+- **Auto-Renaming Topics:** Existing topics automatically update their title once a contact name or phone number resolves.
+- **Clean Direction + Time Captions:** Media captions show `📥 Name · 5:47 PM` (incoming) or `📤 You · 5:47 PM` (outgoing) above any attached WhatsApp caption.
 - **Smart Contact & Number Labels:**
   - Saved contact with phone number → `Contact Name (+201012345678)`
   - Saved contact without exposed phone number → `Contact Name (@username)` or `Contact Name`
@@ -94,6 +99,8 @@ Copy `.env.example` to `.env` and fill in your 3 values from Steps 1–3:
 MONGO_URI=mongodb+srv://telewa:YOUR_PASSWORD@cluster0.xxxxx.mongodb.net/telewa?retryWrites=true&w=majority
 BOT_TOKEN=123456789:ABCDEF_your_telegram_bot_token
 ADMIN_ID=123456789
+# Optional: local timezone for media caption timestamps (default uses host clock)
+TZ=Africa/Cairo
 ```
 
 > **Security Warning:** Never commit `.env` or paste your secrets into a public GitHub repository. `.gitignore` already ignores `.env` locally.
@@ -148,7 +155,8 @@ Send `/accounts` in private chat (or tap **`📱 My Accounts`** from `/start`) t
 - One-tap buttons to **`🔄 Re-link`** (generate a fresh pairing code) or **`🗑 Remove`** (disconnect and wipe saved auth/topics from MongoDB)
 
 ### What Gets Saved vs Skipped
-- **Saved:** Photos, videos, voice notes, audio files, documents/PDFs/archives (up to 50 MB), stickers, and any attached text captions — both **incoming** and **outgoing (`[You]`)**.
+- **Saved:** Photos, videos, voice notes, audio files, documents/PDFs/archives (up to 50 MB), and any attached text captions — both **incoming (`📥 Name · Time`)** and **outgoing (`📤 You · Time`)**.
+- **Stickers:** Grouped neatly into one shared **`✨ Stickers`** topic so stickers never create extra chat topics.
 - **Skipped:** Plain text messages, text-only replies, WhatsApp Status updates (`status@broadcast`), and WhatsApp Channels (`@newsletter`).
 - **Files >50 MB:** Skipped from download; TeleWa sends a warning message in the chat's Topic showing who sent it, the file name, size, and caption.
 - **Photos 10–50 MB:** Automatically sent as an uncompressed Telegram Document (Telegram's `sendPhoto` limit is 10 MB).
