@@ -160,16 +160,12 @@ export function formatShortTime(timestampMs, timeZone = process.env.TZ) {
   return new Intl.DateTimeFormat('en-US', opts).format(date);
 }
 
-function resolveSenderDisplay(senderLabel, fromMe) {
-  const isOutgoing = Boolean(fromMe) || senderLabel === '[You]';
-  return {
-    icon: isOutgoing ? '📤' : '📥',
-    displayName: isOutgoing ? 'You' : senderLabel || 'Unknown',
-  };
+function resolveDisplayName(senderLabel, fromMe) {
+  return Boolean(fromMe) || senderLabel === '[You]' ? 'You' : senderLabel || 'Unknown';
 }
 
 /**
- * Format clean Telegram HTML header showing direction icon, sender label, and short time.
+ * Format clean Telegram HTML header showing sender label and short time.
  */
 export function formatMediaHeaderHtml({
   senderLabel,
@@ -177,25 +173,25 @@ export function formatMediaHeaderHtml({
   timestampMs,
   timeZone,
 } = {}) {
-  const { icon, displayName } = resolveSenderDisplay(senderLabel, fromMe);
+  const displayName = resolveDisplayName(senderLabel, fromMe);
   const timeStr = timestampMs ? formatShortTime(timestampMs, timeZone) : '';
   return timeStr
-    ? `${icon} <b>${escapeHtml(displayName)}</b> · ${escapeHtml(timeStr)}`
-    : `${icon} <b>${escapeHtml(displayName)}</b>`;
+    ? `<b>${escapeHtml(displayName)}</b> · ${escapeHtml(timeStr)}`
+    : `<b>${escapeHtml(displayName)}</b>`;
 }
 
 function buildSizeWarningHtml({ senderLabel, fromMe, timestampMs, mediaInfo }) {
-  const { displayName } = resolveSenderDisplay(senderLabel, fromMe);
+  const displayName = resolveDisplayName(senderLabel, fromMe);
   const timeStr = timestampMs ? formatShortTime(timestampMs) : '';
   const who = timeStr
-    ? `<b>${escapeHtml(displayName)}</b> (${escapeHtml(timeStr)})`
+    ? `<b>${escapeHtml(displayName)}</b> · ${escapeHtml(timeStr)}`
     : `<b>${escapeHtml(displayName)}</b>`;
   const sizeLabel =
     mediaInfo.fileLength > 0
       ? `${(mediaInfo.fileLength / (1024 * 1024)).toFixed(1)} MB`
       : '&gt;50 MB';
   let text =
-    `⚠️ ${who} sent a file exceeding Telegram's 50 MB limit.\n` +
+    `${who} — file exceeds Telegram's 50 MB limit.\n` +
     `File: <code>${escapeHtml(mediaInfo.fileName)}</code> (${sizeLabel})`;
   if (mediaInfo.caption) {
     text += `\n\nCaption:\n${escapeHtml(mediaInfo.caption.slice(0, 3500))}`;

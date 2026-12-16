@@ -3,12 +3,12 @@ import { Bot, InlineKeyboard } from 'grammy';
 import { escapeHtml, formatPairingCode, sanitizePhone } from './utils.js';
 
 const STATUS_BADGE = {
-  connected: '✅ Connected',
-  reconnecting: '🔄 Reconnecting...',
-  pairing: '🔑 Waiting for code...',
-  connecting: '⏳ Connecting...',
-  logged_out: '🔴 Needs Re-link',
-  disconnected: '⚪ Disconnected',
+  connected: 'Connected',
+  reconnecting: 'Reconnecting...',
+  pairing: 'Waiting for code...',
+  connecting: 'Connecting...',
+  logged_out: 'Needs re-link',
+  disconnected: 'Disconnected',
 };
 
 /**
@@ -52,12 +52,12 @@ export function createTgBot({
 
   function sendMainMenu(ctx) {
     const keyboard = new InlineKeyboard()
-      .text('➕ Add WhatsApp Account', 'menu:add')
+      .text('Add WhatsApp Account', 'menu:add')
       .row()
-      .text('🔗 Connect Backup Group', 'menu:link')
+      .text('Connect Backup Group', 'menu:link')
       .row()
-      .text('📱 My Accounts', 'menu:accounts')
-      .text('❓ Setup Guide', 'menu:help');
+      .text('My Accounts', 'menu:accounts')
+      .text('Setup Guide', 'menu:help');
 
     return replyTarget(
       ctx,
@@ -86,7 +86,7 @@ export function createTgBot({
         '• Manage accounts anytime with <code>/accounts</code>.',
       {
         parse_mode: 'HTML',
-        reply_markup: new InlineKeyboard().text('🏠 Main Menu', 'menu:home'),
+        reply_markup: new InlineKeyboard().text('Main Menu', 'menu:home'),
       },
     );
   }
@@ -95,11 +95,11 @@ export function createTgBot({
     pendingInput = { type: 'add_phone' };
     return replyTarget(
       ctx,
-      '📱 <b>Send your WhatsApp phone number</b>\n' +
+      '<b>Send your WhatsApp phone number</b>\n' +
         'Include your country code (for example: <code>201012345678</code> or <code>+20 101 234 5678</code>).',
       {
         parse_mode: 'HTML',
-        reply_markup: new InlineKeyboard().text('❌ Cancel', 'menu:cancel'),
+        reply_markup: new InlineKeyboard().text('Cancel', 'menu:cancel'),
       },
     );
   }
@@ -107,7 +107,7 @@ export function createTgBot({
   function sendLinkGuide(ctx) {
     return replyTarget(
       ctx,
-      '🔗 <b>How to Connect a Backup Group</b>\n\n' +
+      '<b>How to Connect a Backup Group</b>\n\n' +
         '1. Create a new Telegram group (or open an existing one).\n' +
         '2. Tap group title → <b>Edit (pencil)</b> → turn <b>Topics</b> ON → <b>Save</b>.\n' +
         '3. Tap <b>Administrators</b> → add this bot and enable <b>Manage Topics</b>.\n' +
@@ -115,7 +115,7 @@ export function createTgBot({
         '<i>No need to hunt for chat IDs — TeleWa detects the group automatically.</i>',
       {
         parse_mode: 'HTML',
-        reply_markup: new InlineKeyboard().text('🏠 Main Menu', 'menu:home'),
+        reply_markup: new InlineKeyboard().text('Main Menu', 'menu:home'),
       },
     );
   }
@@ -123,7 +123,7 @@ export function createTgBot({
   async function startPairing(ctx, phone) {
     await replyTarget(
       ctx,
-      `🔑 Requesting 8-digit pairing code for <code>+${phone}</code>...`,
+      `Requesting 8-digit pairing code for <code>+${phone}</code>...`,
       { parse_mode: 'HTML' },
     );
     await waManager.startSession(phone, { pairingMode: true });
@@ -133,12 +133,12 @@ export function createTgBot({
     const accounts = await waManager.listStatuses();
     if (!accounts.length) {
       const keyboard = new InlineKeyboard()
-        .text('➕ Add WhatsApp Account', 'menu:add')
+        .text('Add WhatsApp Account', 'menu:add')
         .row()
-        .text('🏠 Main Menu', 'menu:home');
+        .text('Main Menu', 'menu:home');
       await replyTarget(
         ctx,
-        'No WhatsApp accounts linked yet.\nTap below to add your first account!',
+        'No WhatsApp accounts linked yet.\nTap below to add your first account.',
         { reply_markup: keyboard },
       );
       return;
@@ -149,18 +149,18 @@ export function createTgBot({
     for (const acc of accounts) {
       const badge = STATUS_BADGE[acc.liveStatus] || acc.liveStatus;
       const groupInfo = acc.tgGroupChatId
-        ? `✅ Linked (<code>${acc.tgGroupChatId}</code>)`
-        : '⚠️ <i>Not connected yet</i>';
+        ? `Linked (<code>${acc.tgGroupChatId}</code>)`
+        : '<i>Not connected yet</i>';
       lines.push(`• <code>+${acc.phone}</code> — ${badge}\n  Backup group: ${groupInfo}`);
       keyboard
-        .text(`🔄 Re-link +${acc.phone}`, `relink:${acc.phone}`)
-        .text(`🗑 Remove +${acc.phone}`, `del:${acc.phone}`)
+        .text(`Re-link +${acc.phone}`, `relink:${acc.phone}`)
+        .text(`Remove +${acc.phone}`, `del:${acc.phone}`)
         .row();
     }
     keyboard
-      .text('➕ Add Account', 'menu:add')
-      .text('🔗 Link Group', 'menu:link')
-      .text('🔄 Refresh', 'menu:accounts');
+      .text('Add Account', 'menu:add')
+      .text('Link Group', 'menu:link')
+      .text('Refresh', 'menu:accounts');
 
     await replyTarget(ctx, lines.join('\n'), {
       parse_mode: 'HTML',
@@ -230,7 +230,7 @@ export function createTgBot({
 
     await replyTarget(
       ctx,
-      `✅ <b>Backup group connected!</b>\n` +
+      `<b>Backup group connected!</b>\n` +
         `WhatsApp: <code>+${phone}</code>\n` +
         `Group: <b>${escapeHtml(chat.title || String(chatId))}</b> (<code>${chatId}</code>)\n\n` +
         `All photos, videos, voice notes, stickers &amp; files from +${phone} will now save here automatically.`,
@@ -250,7 +250,7 @@ export function createTgBot({
   bot.command('cancel', async (ctx) => {
     pendingInput = null;
     await ctx.reply('Cancelled.', {
-      reply_markup: new InlineKeyboard().text('🏠 Main Menu', 'menu:home'),
+      reply_markup: new InlineKeyboard().text('Main Menu', 'menu:home'),
     });
   });
 
@@ -312,9 +312,9 @@ export function createTgBot({
 
     const keyboard = new InlineKeyboard();
     for (const acc of accounts) {
-      keyboard.text(`📱 +${acc.phone}`, `bind:${acc.phone}:${ctx.chat.id}`).row();
+      keyboard.text(`+${acc.phone}`, `bind:${acc.phone}:${ctx.chat.id}`).row();
     }
-    keyboard.text('❌ Cancel', 'menu:cancel');
+    keyboard.text('Cancel', 'menu:cancel');
 
     await ctx.reply(
       'Choose which WhatsApp account should save its media into this group:',
@@ -376,7 +376,7 @@ export function createTgBot({
     if (data === 'menu:cancel') {
       pendingInput = null;
       await replyTarget(ctx, 'Cancelled.', {
-        reply_markup: new InlineKeyboard().text('🏠 Main Menu', 'menu:home'),
+        reply_markup: new InlineKeyboard().text('Main Menu', 'menu:home'),
       });
       return;
     }
@@ -400,7 +400,7 @@ export function createTgBot({
       pendingInput = null;
       await replyTarget(
         ctx,
-        `🔑 Generating new pairing code for <code>+${phone}</code>...`,
+        `Generating new pairing code for <code>+${phone}</code>...`,
         { parse_mode: 'HTML' },
       );
       await waManager.startSession(phone, { pairingMode: true });
@@ -409,7 +409,7 @@ export function createTgBot({
 
     if (action === 'del') {
       const confirmKb = new InlineKeyboard()
-        .text(`✅ Confirm Remove +${phone}`, `confirm_del:${phone}`)
+        .text(`Confirm Remove +${phone}`, `confirm_del:${phone}`)
         .text('Cancel', 'cancel_del');
       await replyTarget(
         ctx,
@@ -424,7 +424,7 @@ export function createTgBot({
       bridge.clearAccountCache(phone);
       await replyTarget(
         ctx,
-        `🗑 Removed <code>+${phone}</code> and cleared its saved session.`,
+        `Removed <code>+${phone}</code> and cleared its saved session.`,
         { parse_mode: 'HTML' },
       );
     }
@@ -442,7 +442,7 @@ export function createTgBot({
         'That does not look like a valid phone number.\nPlease send 7–15 digits with country code (for example: <code>201012345678</code>).',
         {
           parse_mode: 'HTML',
-          reply_markup: new InlineKeyboard().text('❌ Cancel', 'menu:cancel'),
+          reply_markup: new InlineKeyboard().text('Cancel', 'menu:cancel'),
         },
       );
       return;
@@ -459,7 +459,7 @@ export function createTgBot({
     switch (event.type) {
       case 'pairing_code':
         text =
-          `<b>🔑 WhatsApp Pairing Code (+${phone})</b>\n` +
+          `<b>WhatsApp Pairing Code (+${phone})</b>\n` +
           `Code: <code>${escapeHtml(formatPairingCode(event.code))}</code> <i>(tap to copy)</i>\n\n` +
           `<b>On your phone:</b>\n` +
           `1. Open WhatsApp → <b>Linked Devices</b> → <b>Link a Device</b>\n` +
@@ -468,29 +468,29 @@ export function createTgBot({
         break;
       case 'linked':
         text =
-          `✅ <b>WhatsApp +${phone} is connected!</b>\n` +
+          `<b>WhatsApp +${phone} is connected!</b>\n` +
           `Next: if you haven't yet, add me to your Topics group as Admin and send <code>/link</code> inside it.`;
         reply_markup = new InlineKeyboard()
-          .text('🔗 Connect Backup Group', 'menu:link')
-          .text('📱 My Accounts', 'menu:accounts');
+          .text('Connect Backup Group', 'menu:link')
+          .text('My Accounts', 'menu:accounts');
         break;
       case 'pairing_timeout':
-        text = `⏱ Pairing timed out for <code>+${phone}</code>. Tap below to get a new code.`;
-        reply_markup = new InlineKeyboard().text(`🔄 Try Again +${phone}`, `relink:${phone}`);
+        text = `Pairing timed out for <code>+${phone}</code>. Tap below to get a new code.`;
+        reply_markup = new InlineKeyboard().text(`Try Again +${phone}`, `relink:${phone}`);
         break;
       case 'pairing_error':
-        text = `❌ Could not pair <code>+${phone}</code>: ${escapeHtml(event.error)}`;
+        text = `Could not pair <code>+${phone}</code>: ${escapeHtml(event.error)}`;
         break;
       case 'logged_out':
-        text = `🔴 <code>+${phone}</code> was logged out on your phone (code ${event.statusCode}). Tap below to re-link.`;
-        reply_markup = new InlineKeyboard().text(`🔄 Re-link +${phone}`, `relink:${phone}`);
+        text = `<code>+${phone}</code> was logged out on your phone (code ${event.statusCode}). Tap below to re-link.`;
+        reply_markup = new InlineKeyboard().text(`Re-link +${phone}`, `relink:${phone}`);
         break;
       case 'replaced':
-        text = `⚠️ <code>+${phone}</code> session was replaced by another connection (440). Auto-reconnect paused for safety.`;
+        text = `<code>+${phone}</code> session was replaced by another connection (440). Auto-reconnect paused for safety.`;
         break;
       case 'bad_session':
-        text = `⚠️ <code>+${phone}</code> needs re-linking (${event.statusCode}). Tap below to generate a new code.`;
-        reply_markup = new InlineKeyboard().text(`🔄 Re-link +${phone}`, `relink:${phone}`);
+        text = `<code>+${phone}</code> needs re-linking (${event.statusCode}). Tap below to generate a new code.`;
+        reply_markup = new InlineKeyboard().text(`Re-link +${phone}`, `relink:${phone}`);
         break;
       default:
         return;

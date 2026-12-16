@@ -6,12 +6,12 @@ TeleWa automatically saves **all sent and received WhatsApp media** (photos, vid
 
 - **Media-Only Mode:** Plain text messages are skipped to keep your Telegram backup clean; media captions are preserved.
 - **Read-Only WhatsApp Safety:** TeleWa never sends WhatsApp messages on your behalf, minimizing account restriction risks.
-- **Color-Coded & Organized Topics:**
-  - `👤` **Blue topics** for Private Chats (`👤 Name (+201012345678)`)
-  - `👥` **Purple topics** for WhatsApp Groups (`👥 Group Name`)
-  - `✨ Stickers` **Yellow shared topic** for all stickers so they never clutter chat topics
-- **Auto-Renaming Topics:** Existing topics automatically update their title once a contact name or phone number resolves.
-- **Clean Direction + Time Captions:** Media captions show `📥 Name · 5:47 PM` (incoming) or `📤 You · 5:47 PM` (outgoing) above any attached WhatsApp caption.
+- **Color-Coded & Organized Topics (No Emoji Clutter):**
+  - **Blue topics** for Private Chats (`Name (+201012345678)`)
+  - **Purple topics** for WhatsApp Groups (`Group Name`)
+  - **`Stickers` Yellow shared topic** for all stickers so they never clutter chat topics
+- **Auto-Renaming Topics:** Existing topics automatically update their title once a contact name or phone number resolves (and strip legacy emoji prefixes).
+- **Clean Name + Time Captions:** Media captions show `Name · 5:47 PM` (incoming) or `You · 5:47 PM` (outgoing) above any attached WhatsApp caption.
 - **Smart Contact & Number Labels:**
   - Saved contact with phone number → `Contact Name (+201012345678)`
   - Saved contact without exposed phone number → `Contact Name (@username)` or `Contact Name`
@@ -112,14 +112,14 @@ Once `.env` is ready and TeleWa is running, continue in Telegram below.
 ## Step 5: Link Your WhatsApp Account(s)
 
 1. Open your Telegram bot in a **private chat** and send `/start`.
-2. Tap **`➕ Add WhatsApp Account`** (or send `/add`).
+2. Tap **`Add WhatsApp Account`** (or send `/add`).
 3. Send your WhatsApp phone number **with country code** (for example: `201012345678` or `+20 101 234 5678`).
 4. The bot replies with an **8-digit Pairing Code** (valid for 2 minutes).
 5. On your phone, open **WhatsApp**:
    - Go to **Settings → Linked Devices → Link a Device**.
    - Tap **Link with phone number instead**.
    - Enter the 8-digit code.
-6. Telegram will confirm **`✅ WhatsApp +... is connected!`**
+6. Telegram will confirm **`WhatsApp +... is connected!`**
 
 ---
 
@@ -149,14 +149,14 @@ Each WhatsApp account needs its own Telegram group with **Topics** enabled.
 ## Step 7: Manage Accounts & How Backups Work
 
 ### Managing Accounts
-Send `/accounts` in private chat (or tap **`📱 My Accounts`** from `/start`) to view:
-- Live connection status (`✅ Connected`, `🔄 Reconnecting...`, `🔴 Needs Re-link`)
+Send `/accounts` in private chat (or tap **`My Accounts`** from `/start`) to view:
+- Live connection status (`Connected`, `Reconnecting...`, `Needs re-link`)
 - Connected backup group status
-- One-tap buttons to **`🔄 Re-link`** (generate a fresh pairing code) or **`🗑 Remove`** (disconnect and wipe saved auth/topics from MongoDB)
+- One-tap buttons to **`Re-link`** (generate a fresh pairing code) or **`Remove`** (disconnect and wipe saved auth/topics from MongoDB)
 
 ### What Gets Saved vs Skipped
-- **Saved:** Photos, videos, voice notes, audio files, documents/PDFs/archives (up to 50 MB), and any attached text captions — both **incoming (`📥 Name · Time`)** and **outgoing (`📤 You · Time`)**.
-- **Stickers:** Grouped neatly into one shared **`✨ Stickers`** topic so stickers never create extra chat topics.
+- **Saved:** Photos, videos, voice notes, audio files, documents/PDFs/archives (up to 50 MB), and any attached text captions — both **incoming (`Name · Time`)** and **outgoing (`You · Time`)**.
+- **Stickers:** Grouped neatly into one shared **`Stickers`** topic (yellow) so stickers never create extra chat topics.
 - **Skipped:** Plain text messages, text-only replies, WhatsApp Status updates (`status@broadcast`), and WhatsApp Channels (`@newsletter`).
 - **Files >50 MB:** Skipped from download; TeleWa sends a warning message in the chat's Topic showing who sent it, the file name, size, and caption.
 - **Photos 10–50 MB:** Automatically sent as an uncompressed Telegram Document (Telegram's `sendPhoto` limit is 10 MB).
@@ -185,6 +185,6 @@ Send `/accounts` in private chat (or tap **`📱 My Accounts`** from `/start`) t
 | `Group must be a Telegram Supergroup with Forum Topics enabled` | Open group title → **Edit (pencil)** → turn **Topics** ON → **Save**, then send `/link` again. |
 | `Bot must be an Administrator... "Manage Topics"` | Open group title → **Edit (pencil) → Administrators** → select your bot and enable **Manage Topics**. |
 | `Cannot inspect chat ... chat not found` | Make sure you added the **exact bot** for your `BOT_TOKEN` (check its `@username` in `@BotFather`) to the group first, or just send `/link` directly inside the group. |
-| Saved contact names are missing for an account linked earlier | Open `/accounts` in Telegram and tap **`🔄 Re-link`** once — re-pairing imports your saved contact list into MongoDB. |
+| Saved contact names are missing for an account linked earlier | Open `/accounts` in Telegram and tap **`Re-link`** once — re-pairing imports your saved contact list into MongoDB. |
 | `bad auth : authentication failed` | Verify the DB user password in MongoDB Atlas **Database Access** matches `MONGO_URI` in `.env` (use letters/numbers only in the password). |
-| Session replaced (`440`) / Logged out (`401`) | Do not run two copies of TeleWa with the same `.env` at once. If logged out from your phone, tap **`🔄 Re-link`** in `/accounts`. |
+| Session replaced (`440`) / Logged out (`401`) | Do not run two copies of TeleWa with the same `.env` at once. If logged out from your phone, tap **`Re-link`** in `/accounts`. |

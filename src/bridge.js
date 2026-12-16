@@ -5,30 +5,24 @@ export const TOPIC_COLOR_DM = 0x6FB9F0;
 export const TOPIC_COLOR_GROUP = 0xCB86DB;
 export const TOPIC_COLOR_STICKERS = 0xFFD67E;
 export const STICKERS_TOPIC_JID = '__stickers__';
-export const STICKERS_TOPIC_TITLE = '✨ Stickers';
+export const STICKERS_TOPIC_TITLE = 'Stickers';
 
 /**
- * Format Telegram Forum Topic title with prefix icon based on chat kind.
+ * Format Telegram Forum Topic title cleanly without emoji clutter.
  */
 export function formatTopicTitle(kind, rawLabel) {
   if (kind === 'stickers') return STICKERS_TOPIC_TITLE;
-  const base = String(rawLabel || '').trim() || 'WhatsApp Chat';
-  const prefix = kind === 'group' ? '👥 ' : '👤 ';
-  const titled = base.startsWith(prefix) ? base : `${prefix}${base}`;
-  return titled.slice(0, 128);
+  return (String(rawLabel || '').trim() || 'WhatsApp Chat').slice(0, 128);
 }
 
 /**
- * Return true only when nextTitle strictly improves an existing topic title.
+ * Return true only when nextTitle improves an existing topic title (or strips legacy emojis).
  */
 export function shouldRenameTopic(currentTitle, nextTitle) {
   if (!nextTitle || nextTitle === currentTitle) return false;
-  if (nextTitle === '👤 Unknown') return false;
-  if (
-    currentTitle?.startsWith('👤 ') &&
-    currentTitle.includes('(') &&
-    !nextTitle.includes('(')
-  ) {
+  if (nextTitle === 'Unknown') return false;
+  const hasLegacyEmoji = /^(?:👤|👥|✨)\s/.test(currentTitle || '');
+  if (!hasLegacyEmoji && currentTitle?.includes(' (') && !nextTitle.includes(' (')) {
     return false;
   }
   return true;
