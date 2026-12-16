@@ -44,11 +44,14 @@ export async function connectDb(mongoUri) {
   const accounts = db.collection('accounts');
   const waAuth = db.collection('wa_auth');
   const topics = db.collection('topics');
+  const contacts = db.collection('contacts');
 
   await Promise.all([
     waAuth.createIndex({ phone: 1 }),
     waAuth.createIndex({ phone: 1, type: 1 }),
     topics.createIndex({ phone: 1 }),
+    contacts.createIndex({ phone: 1, lid: 1 }),
+    contacts.createIndex({ phone: 1, pn: 1 }),
   ]);
 
   return {
@@ -57,6 +60,7 @@ export async function connectDb(mongoUri) {
     accounts,
     waAuth,
     topics,
+    contacts,
     close: () => client.close(),
   };
 }

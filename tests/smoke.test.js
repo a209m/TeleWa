@@ -4,7 +4,11 @@ import test from 'node:test';
 import { proto } from '@whiskeysockets/baileys';
 import { Bot } from 'grammy';
 import { useMongoAuthState } from '../src/authStore.js';
-import { createBridge } from '../src/bridge.js';
+import {
+  createBridge,
+  extractPhoneNumber,
+  formatPersonLabel,
+} from '../src/bridge.js';
 import { createKeepAliveServer } from '../src/index.js';
 import {
   MAX_TG_FILE_BYTES,
@@ -27,7 +31,9 @@ function createMockCollection() {
 
   function matchesFilter(doc, filter = {}) {
     for (const [k, v] of Object.entries(filter)) {
-      if (v && typeof v === 'object' && '$in' in v) {
+      if (k === '$or' && Array.isArray(v)) {
+        if (!v.some((sub) => matchesFilter(doc, sub))) return false;
+      } else if (v && typeof v === 'object' && '$in' in v) {
         if (!v.$in.includes(doc[k])) return false;
       } else if (v && typeof v === 'object' && '$ne' in v) {
         if (doc[k] === v.$ne) return false;
@@ -95,6 +101,10 @@ function createMockCollection() {
       for (const op of ops) {
         if (op.replaceOne) {
           await this.replaceOne(op.replaceOne.filter, op.replaceOne.replacement);
+        } else if (op.updateOne) {
+          await this.updateOne(op.updateOne.filter, op.updateOne.update, {
+            upsert: Boolean(op.updateOne.upsert),
+          });
         } else if (op.deleteOne) {
           await this.deleteOne(op.deleteOne.filter);
         }
@@ -109,6 +119,7 @@ function createMockDb() {
     accounts: createMockCollection(),
     waAuth: createMockCollection(),
     topics: createMockCollection(),
+    contacts: createMockCollection(),
   };
 }
 
@@ -306,6 +317,32 @@ test('bridge & media: media-only gate, broadcasts, wrapped media, LID, >10MB pho
   const bridge = createBridge({ db, bot, mediaUploader });
   const sock = { groupMetadata: async () => ({ subject: 'Friends Group' }) };
 
+  // 0. Direct unit checks for extractPhoneNumber & formatPersonLabel.
+  assert.equal(extractPhoneNumber('201012345678:4@s.whatsapp.net'), '+201012345678');
+  assert.equal(extractPhoneNumber('999999999999@lid'), null);
+  assert.equal(extractPhoneNumber('1203630123@g.us'), null);
+  assert.equal(
+    formatPersonLabel({ contactName: 'Mom', phoneNumber: '+201012345678', pushName: 'Mommy' }),
+    'Mom (+201012345678)',
+  );
+  assert.equal(
+    formatPersonLabel({ contactName: 'Bob', username: 'bob_99' }),
+    'Bob (@bob_99)',
+  );
+  assert.equal(
+    formatPersonLabel({ contactName: 'Mom', pushName: 'Mom' }),
+    'Mom',
+  );
+  assert.equal(
+    formatPersonLabel({ phoneNumber: '+201111111111', pushName: 'Alice' }),
+    '+201111111111',
+  );
+  assert.equal(
+    formatPersonLabel({ username: '@alice_w', pushName: 'Alice' }),
+    '@alice_w',
+  );
+  assert.equal(formatPersonLabel({}), 'Unknown');
+
   // 1. Text-only & reply-text messages must be ignored before creating any topic.
   await bridge.handleIncomingMessage(phone, sock, {
     key: { remoteJid: '201111111111@s.whatsapp.net', fromMe: false },
@@ -326,7 +363,7 @@ test('bridge & media: media-only gate, broadcasts, wrapped media, LID, >10MB pho
   });
   assert.equal(bot.calls.length, 0);
 
-  // 2. Photo message on a fresh chat hits simulated 400 thread-not-found once, recreates topic, retries.
+  // 2. Unsaved DM with phone uses +number for topic title & caption, recovers 400 thread-not-found.
   await bridge.handleIncomingMessage(phone, sock, {
     key: { remoteJid: '201111111111@s.whatsapp.net', fromMe: false },
     pushName: 'Alice',
@@ -340,11 +377,18 @@ test('bridge & media: media-only gate, broadcasts, wrapped media, LID, >10MB pho
   });
   const topicsCreated = bot.calls.filter((c) => c.method === 'createForumTopic');
   assert.equal(topicsCreated.length, 2);
+  assert.equal(topicsCreated[0].name, '+201111111111');
   const photoCall = bot.calls.find((c) => c.method === 'sendPhoto');
   assert.ok(photoCall);
-  assert.match(photoCall.opts.caption, /<b>Alice<\/b>\nSee this/);
+  assert.match(photoCall.opts.caption, /<b>\+201111111111<\/b>\nSee this/);
 
-  // 3. Concurrent burst of 5 media messages (incoming + fromMe + LID + >10MB image + sticker) to one new chat creates ONLY 1 topic.
+  // 3. Saved contact + partial contacts.update preserves saved name, formats "Bob Contact (+201555555555)".
+  await bridge.upsertContacts(phone, [
+    { id: '201555555555@s.whatsapp.net', lid: '99999999@lid', name: 'Bob Contact' },
+  ]);
+  await bridge.upsertContacts(phone, [
+    { id: '201555555555@s.whatsapp.net', notify: 'Bobby' },
+  ]);
   bot.calls.length = 0;
   await Promise.all([
     bridge.handleIncomingMessage(phone, sock, {
@@ -405,13 +449,54 @@ test('bridge & media: media-only gate, broadcasts, wrapped media, LID, >10MB pho
     }),
   ]);
 
-  assert.equal(bot.calls.filter((c) => c.method === 'createForumTopic').length, 1);
+  const burstTopics = bot.calls.filter((c) => c.method === 'createForumTopic');
+  assert.equal(burstTopics.length, 1);
+  assert.equal(burstTopics[0].name, 'Bob Contact (+201555555555)');
   const videoCall = bot.calls.find((c) => c.method === 'sendVideo');
   assert.match(videoCall.opts.caption, /<b>\[You\]<\/b>/);
-  assert.ok(bot.calls.find((c) => c.method === 'sendVoice'));
+  const voiceCall = bot.calls.find((c) => c.method === 'sendVoice');
+  assert.match(voiceCall.opts.caption, /<b>Bob Contact \(\+201555555555\)<\/b>/);
   assert.equal(bot.calls.filter((c) => c.method === 'sendDocument').length, 2); // >10MB image + PDF doc
   const stickerCall = bot.calls.find((c) => c.method === 'sendSticker');
   assert.equal(stickerCall.opts.caption, undefined);
+
+  // 3b. LID-only with no PN falls back to @username or pushName (never raw LID digits).
+  await bridge.upsertContacts(phone, [{ id: '44444444@lid', username: 'lid_user' }]);
+  bot.calls.length = 0;
+  await bridge.handleIncomingMessage(phone, sock, {
+    key: { remoteJid: '44444444@lid', fromMe: false },
+    pushName: 'Lid Display',
+    message: { imageMessage: { mimetype: 'image/jpeg', fileLength: 16 } },
+  });
+  assert.equal(bot.calls.find((c) => c.method === 'createForumTopic').name, '@lid_user');
+  assert.match(bot.calls.find((c) => c.method === 'sendPhoto').opts.caption, /<b>@lid_user<\/b>/);
+
+  // 3c. LID-only resolved via sock.signalRepository.lidMapping.getPNForLID matches saved PN contact.
+  await bridge.upsertContacts(phone, [{ id: '201777777777@s.whatsapp.net', name: 'Sara' }]);
+  const lidSock = {
+    ...sock,
+    signalRepository: {
+      lidMapping: {
+        async getPNForLID(lid) {
+          return lid === '88888888@lid' ? '201777777777:3@s.whatsapp.net' : null;
+        },
+      },
+    },
+  };
+  bot.calls.length = 0;
+  await bridge.handleIncomingMessage(phone, lidSock, {
+    key: { remoteJid: '88888888@lid', fromMe: false },
+    pushName: 'S.',
+    message: { imageMessage: { mimetype: 'image/jpeg', fileLength: 16 } },
+  });
+  assert.equal(
+    bot.calls.find((c) => c.method === 'createForumTopic').name,
+    'Sara (+201777777777)',
+  );
+  assert.match(
+    bot.calls.find((c) => c.method === 'sendPhoto').opts.caption,
+    /<b>Sara \(\+201777777777\)<\/b>/,
+  );
 
   // 4. fileLength > 50MB skips download and sends warning text.
   bot.calls.length = 0;
@@ -454,7 +539,7 @@ test('bridge & media: media-only gate, broadcasts, wrapped media, LID, >10MB pho
   assert.equal(extractMediaInfo({ message: { conversation: 'hi' } }), null);
 });
 
-test('tgBot: admin-only guard, /add, /setgroup validation, /accounts & delete callback', async () => {
+test('tgBot: admin-only guard, guided menu, /add prompt, /link, /setgroup, /accounts & delete callback', async () => {
   const db = createMockDb();
   const adminId = 555001;
   const tgApiCalls = [];
@@ -497,7 +582,13 @@ test('tgBot: admin-only guard, /add, /setgroup validation, /accounts & delete ca
       );
     },
     async listStatuses() {
-      return [{ phone: '201012345678', tgGroupChatId: -100999, dbStatus: 'active', liveStatus: 'connected' }];
+      const docs = await db.accounts.find({}).toArray();
+      return docs.map((doc) => ({
+        phone: doc._id,
+        tgGroupChatId: doc.tgGroupChatId ?? null,
+        dbStatus: doc.status,
+        liveStatus: doc.status === 'active' ? 'connected' : doc.status,
+      }));
     },
     async deleteSession(phone) {
       waCalls.push({ action: 'delete', phone });
@@ -515,12 +606,12 @@ test('tgBot: admin-only guard, /add, /setgroup validation, /accounts & delete ca
 
   createTgBot({ bot: mockBot, adminId, db, waManager, bridge });
 
-  const makeMsgUpdate = (userId, text) => ({
+  const makeMsgUpdate = (userId, text, chatId = userId, chatType = 'private') => ({
     update_id: tgApiCalls.length + 1,
     message: {
-      message_id: 1,
+      message_id: tgApiCalls.length + 1,
       date: 1700000000,
-      chat: { id: userId, type: 'private' },
+      chat: { id: chatId, type: chatType },
       from: { id: userId, is_bot: false, first_name: 'User' },
       text,
       entities: text.startsWith('/')
@@ -534,23 +625,51 @@ test('tgBot: admin-only guard, /add, /setgroup validation, /accounts & delete ca
   assert.equal(waCalls.length, 0);
   assert.equal(tgApiCalls.length, 0);
 
-  // Admin /add triggers pairingMode.
-  await mockBot.handleUpdate(makeMsgUpdate(adminId, '/add 201012345678'));
+  // /start sends guided menu keyboard.
+  await mockBot.handleUpdate(makeMsgUpdate(adminId, '/start'));
+  assert.ok(tgApiCalls.at(-1).payload.reply_markup.inline_keyboard.length >= 2);
+
+  // /add with no args prompts for phone, and subsequent plain text starts pairing.
+  await mockBot.handleUpdate(makeMsgUpdate(adminId, '/add'));
+  assert.match(tgApiCalls.at(-1).payload.text, /Send your WhatsApp phone number/);
+  await mockBot.handleUpdate(makeMsgUpdate(adminId, '+20 101 234 5678'));
   assert.deepEqual(waCalls[0], {
     action: 'start',
     phone: '201012345678',
     opts: { pairingMode: true },
   });
 
-  // /setgroup rejects non-forum supergroup.
-  await mockBot.handleUpdate(makeMsgUpdate(adminId, '/setgroup 201012345678 -100999'));
+  // /link in non-forum group rejects with Topics instructions.
+  await mockBot.handleUpdate(makeMsgUpdate(adminId, '/link', -100999, 'supergroup'));
   assert.match(tgApiCalls.at(-1).payload.text, /Forum Topics enabled/);
 
-  // /setgroup accepts forum supergroup with manage topics permission.
+  // /link in forum group with 1 account binds automatically without chat ID.
   forumFlag = true;
-  await mockBot.handleUpdate(makeMsgUpdate(adminId, '/setgroup 201012345678 -100999'));
+  await mockBot.handleUpdate(makeMsgUpdate(adminId, '/link', -100999, 'supergroup'));
   assert.deepEqual(cacheCalls[0], { action: 'set', phone: '201012345678', chatId: -100999 });
   assert.equal((await db.accounts.findOne({ _id: '201012345678' })).tgGroupChatId, -100999);
+
+  // /link in forum group with 2 accounts sends picker buttons, and bind callback binds selected account.
+  await mockBot.handleUpdate(makeMsgUpdate(adminId, '/add 201099999999'));
+  await mockBot.handleUpdate(makeMsgUpdate(adminId, '/link', -100888, 'supergroup'));
+  const pickerMarkup = tgApiCalls.at(-1).payload.reply_markup.inline_keyboard;
+  assert.equal(pickerMarkup[0][0].callback_data, 'bind:201012345678:-100888');
+  assert.equal(pickerMarkup[1][0].callback_data, 'bind:201099999999:-100888');
+
+  await mockBot.handleUpdate({
+    update_id: 98,
+    callback_query: {
+      id: 'cb_bind',
+      from: { id: adminId, is_bot: false, first_name: 'Admin' },
+      chat_instance: 'ci',
+      data: 'bind:201099999999:-100888',
+    },
+  });
+  assert.equal((await db.accounts.findOne({ _id: '201099999999' })).tgGroupChatId, -100888);
+
+  // Backward-compatible /setgroup still works.
+  await mockBot.handleUpdate(makeMsgUpdate(adminId, '/setgroup 201012345678 -100777'));
+  assert.equal((await db.accounts.findOne({ _id: '201012345678' })).tgGroupChatId, -100777);
 
   // /accounts sends inline keyboard, and confirm_del callback deletes session.
   await mockBot.handleUpdate(makeMsgUpdate(adminId, '/accounts'));

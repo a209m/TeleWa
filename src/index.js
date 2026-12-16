@@ -59,6 +59,7 @@ async function main() {
     db,
     logger,
     onMessage: (phone, sock, msg) => bridge.handleIncomingMessage(phone, sock, msg),
+    onContactsUpdate: (phone, contacts) => bridge.upsertContacts(phone, contacts),
     onAdminNotify: (phone, event) => tgBot.notifyAdmin(phone, event),
   });
 
@@ -77,6 +78,9 @@ async function main() {
   const mediaUploader = createMediaUploader({ bot: tgBot.bot });
   bridge = createBridge({ db, bot: tgBot.bot, mediaUploader, logger });
 
+  tgBot
+    .registerCommands()
+    .catch((err) => logger.warn({ err }, 'Failed registering bot commands'));
   tgBot.bot
     .start({ drop_pending_updates: true })
     .catch((err) => logger.error({ err }, 'Telegram polling stopped with error'));

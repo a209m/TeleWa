@@ -23,7 +23,13 @@ const STAGGER_BOOT_MS = 1500;
 /**
  * Manage concurrent multi-account Baileys sockets and Mongo-persisted sessions.
  */
-export function createWaManager({ db, onMessage, onAdminNotify, logger }) {
+export function createWaManager({
+  db,
+  onMessage,
+  onContactsUpdate,
+  onAdminNotify,
+  logger,
+}) {
   const sessions = new Map();
   const silentLogger = pino({ level: 'silent' });
   let cachedVersion = null;
@@ -266,6 +272,22 @@ export function createWaManager({ db, onMessage, onAdminNotify, logger }) {
       }
     });
 
+    if (onContactsUpdate) {
+      const handleContacts = (items) => {
+        if (session.closing || sessions.get(phone) !== session) return;
+        Promise.resolve(onContactsUpdate(phone, items)).catch((err) =>
+          logger.error({ err, phone }, 'Unhandled error in onContactsUpdate'),
+        );
+      };
+
+      sock.ev.on('contacts.upsert', handleContacts);
+      sock.ev.on('contacts.update', handleContacts);
+      sock.ev.on('lid-mapping.update', ({ lid, pn }) => {
+        if (!lid && !pn) return;
+        handleContacts([{ id: pn || lid, lid, phoneNumber: pn }]);
+      });
+    }
+
     sock.ev.on('messages.upsert', async (upsert) => {
       if (session.closing || sessions.get(phone) !== session) return;
       if (upsert.type !== 'notify') return;
@@ -302,6 +324,7 @@ export function createWaManager({ db, onMessage, onAdminNotify, logger }) {
     await Promise.all([
       db.waAuth.deleteMany({ phone }),
       db.topics.deleteMany({ phone }),
+      db.contacts?.deleteMany({ phone }),
       db.accounts.deleteOne({ _id: phone }),
     ]);
   }
