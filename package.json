@@ -1,0 +1,22 @@
+{
+  "name": "telewa",
+  "version": "1.0.0",
+  "description": "Lightweight multi-account WhatsApp-to-Telegram media-only backup bridge",
+  "type": "module",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node --max-old-space-size=384 src/index.js",
+    "dev": "node --env-file=.env --max-old-space-size=384 src/index.js",
+    "test": "node --test tests/smoke.test.js"
+  },
+  "dependencies": {
+    "@grammyjs/auto-retry": "^2.0.2",
+    "@whiskeysockets/baileys": "^7.2.3",
+    "grammy": "^1.48.0",
+    "mongodb": "^7.10.1",
+    "pino": "^10.4.0"
+  }
+}

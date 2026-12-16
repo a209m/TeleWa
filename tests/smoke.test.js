@@ -1,0 +1,583 @@
+import assert from 'node:assert/strict';
+import { Readable } from 'node:stream';
+import test from 'node:test';
+import { proto } from '@whiskeysockets/baileys';
+import { Bot } from 'grammy';
+import { useMongoAuthState } from '../src/authStore.js';
+import { createBridge } from '../src/bridge.js';
+import { createKeepAliveServer } from '../src/index.js';
+import {
+  MAX_TG_FILE_BYTES,
+  MAX_TG_PHOTO_BYTES,
+  createMediaUploader,
+  extractMediaInfo,
+} from '../src/media.js';
+import { createTgBot } from '../src/tgBot.js';
+import {
+  AsyncFifoQueue,
+  BoundedLRU,
+  QueueFullError,
+  Semaphore,
+  escapeHtml,
+  sanitizePhone,
+} from '../src/utils.js';
+
+function createMockCollection() {
+  const store = new Map();
+
+  function matchesFilter(doc, filter = {}) {
+    for (const [k, v] of Object.entries(filter)) {
+      if (v && typeof v === 'object' && '$in' in v) {
+        if (!v.$in.includes(doc[k])) return false;
+      } else if (v && typeof v === 'object' && '$ne' in v) {
+        if (doc[k] === v.$ne) return false;
+      } else if (doc[k] !== v) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  return {
+    store,
+    async findOne(filter) {
+      for (const doc of store.values()) {
+        if (matchesFilter(doc, filter)) return structuredClone(doc);
+      }
+      return null;
+    },
+    find(filter = {}) {
+      const results = [];
+      for (const doc of store.values()) {
+        if (matchesFilter(doc, filter)) results.push(structuredClone(doc));
+      }
+      return {
+        sort() {
+          return this;
+        },
+        async toArray() {
+          return results;
+        },
+        async *[Symbol.asyncIterator]() {
+          for (const item of results) yield item;
+        },
+      };
+    },
+    async replaceOne(filter, replacement) {
+      store.set(filter._id, structuredClone(replacement));
+      return { acknowledged: true };
+    },
+    async updateOne(filter, update, opts = {}) {
+      const existing = await this.findOne(filter);
+      if (!existing && !opts.upsert) return { acknowledged: true };
+      const next = existing ? { ...existing } : { _id: filter._id };
+      if (!existing && update.$setOnInsert) Object.assign(next, update.$setOnInsert);
+      if (update.$set) Object.assign(next, update.$set);
+      store.set(next._id, structuredClone(next));
+      return { acknowledged: true };
+    },
+    async deleteOne(filter) {
+      for (const [id, doc] of store.entries()) {
+        if (matchesFilter(doc, filter)) {
+          store.delete(id);
+          break;
+        }
+      }
+      return { acknowledged: true };
+    },
+    async deleteMany(filter) {
+      for (const [id, doc] of store.entries()) {
+        if (matchesFilter(doc, filter)) store.delete(id);
+      }
+      return { acknowledged: true };
+    },
+    async bulkWrite(ops) {
+      for (const op of ops) {
+        if (op.replaceOne) {
+          await this.replaceOne(op.replaceOne.filter, op.replaceOne.replacement);
+        } else if (op.deleteOne) {
+          await this.deleteOne(op.deleteOne.filter);
+        }
+      }
+      return { acknowledged: true };
+    },
+  };
+}
+
+function createMockDb() {
+  return {
+    accounts: createMockCollection(),
+    waAuth: createMockCollection(),
+    topics: createMockCollection(),
+  };
+}
+
+function createMockBot(overrides = {}) {
+  const calls = [];
+  const api = {
+    async createForumTopic(chatId, name) {
+      calls.push({ method: 'createForumTopic', chatId, name });
+      if (overrides.createForumTopic) return overrides.createForumTopic(chatId, name);
+      return { message_thread_id: 100 + calls.length, name };
+    },
+    async sendMessage(chatId, text, opts) {
+      calls.push({ method: 'sendMessage', chatId, text, opts });
+      if (overrides.sendMessage) return overrides.sendMessage(chatId, text, opts);
+      return { message_id: calls.length };
+    },
+    async sendPhoto(chatId, file, opts, signal) {
+      calls.push({ method: 'sendPhoto', chatId, file, opts, signal });
+      if (overrides.sendPhoto) return overrides.sendPhoto(chatId, file, opts, signal);
+      return { message_id: calls.length };
+    },
+    async sendVideo(chatId, file, opts, signal) {
+      calls.push({ method: 'sendVideo', chatId, file, opts, signal });
+      if (overrides.sendVideo) return overrides.sendVideo(chatId, file, opts, signal);
+      return { message_id: calls.length };
+    },
+    async sendVoice(chatId, file, opts, signal) {
+      calls.push({ method: 'sendVoice', chatId, file, opts, signal });
+      if (overrides.sendVoice) return overrides.sendVoice(chatId, file, opts, signal);
+      return { message_id: calls.length };
+    },
+    async sendAudio(chatId, file, opts, signal) {
+      calls.push({ method: 'sendAudio', chatId, file, opts, signal });
+      if (overrides.sendAudio) return overrides.sendAudio(chatId, file, opts, signal);
+      return { message_id: calls.length };
+    },
+    async sendDocument(chatId, file, opts, signal) {
+      calls.push({ method: 'sendDocument', chatId, file, opts, signal });
+      if (overrides.sendDocument) return overrides.sendDocument(chatId, file, opts, signal);
+      return { message_id: calls.length };
+    },
+    async sendSticker(chatId, file, opts, signal) {
+      calls.push({ method: 'sendSticker', chatId, file, opts, signal });
+      if (overrides.sendSticker) return overrides.sendSticker(chatId, file, opts, signal);
+      return { message_id: calls.length };
+    },
+  };
+  return { api, calls };
+}
+
+async function consumeInputFile(inputFile) {
+  const raw = await inputFile.toRaw();
+  const chunks = [];
+  for await (const chunk of raw) {
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+test('utils: sanitizePhone, escapeHtml, BoundedLRU, AsyncFifoQueue, Semaphore', async () => {
+  assert.equal(sanitizePhone('+20 101-234-5678'), '201012345678');
+  assert.equal(sanitizePhone('123'), null);
+  assert.equal(sanitizePhone('1234567890123456'), null);
+  assert.equal(escapeHtml('<b>a & b</b>'), '&lt;b&gt;a &amp; b&lt;/b&gt;');
+
+  const lru = new BoundedLRU({ maxSize: 2, ttlMs: 50 });
+  lru.set('a', 1);
+  lru.set('b', 2);
+  assert.equal(lru.get('a'), 1); // refreshes 'a', so 'b' is oldest
+  lru.set('c', 3);
+  assert.equal(lru.get('b'), undefined);
+  assert.equal(lru.get('a'), 1);
+  await new Promise((r) => setTimeout(r, 65));
+  assert.equal(lru.get('a'), undefined);
+
+  lru.set('2010:1', 10);
+  lru.set('2020:1', 20);
+  lru.deletePrefix('2010:');
+  assert.equal(lru.get('2010:1'), undefined);
+  assert.equal(lru.get('2020:1'), 20);
+
+  const queue = new AsyncFifoQueue({ maxPending: 2 });
+  const order = [];
+  const p1 = queue.enqueue('g1', async () => {
+    await new Promise((r) => setTimeout(r, 20));
+    order.push(1);
+  });
+  const p2 = queue.enqueue('g1', async () => {
+    order.push(2);
+  });
+  await assert.rejects(() => queue.enqueue('g1', async () => {}), QueueFullError);
+  await Promise.all([p1, p2]);
+  assert.deepEqual(order, [1, 2]);
+  assert.equal(queue.queues.size, 0);
+
+  const sem = new Semaphore(1);
+  let active = 0;
+  let peak = 0;
+  await Promise.all(
+    [1, 2, 3].map(() =>
+      sem.run(async () => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((r) => setTimeout(r, 10));
+        active -= 1;
+      }),
+    ),
+  );
+  assert.equal(peak, 1);
+});
+
+test('authStore: BufferJSON round-trip, app-state-sync-key, bulkWrite, listIds, clear', async () => {
+  const waAuth = createMockCollection();
+  const { state, saveCreds } = await useMongoAuthState(waAuth, '201012345678');
+
+  assert.ok(Buffer.isBuffer(state.creds.noiseKey.public) || state.creds.noiseKey.public instanceof Uint8Array);
+  await saveCreds();
+
+  const syncKey = proto.Message.AppStateSyncKeyData.create({
+    keyData: Buffer.from('secret-sync-key'),
+  });
+  await state.keys.set({
+    session: { '123@s.whatsapp.net': Buffer.from('session-bytes') },
+    'app-state-sync-key': { k1: syncKey },
+    'message-secret': { m1: { key: Buffer.from('ms') }, m2: { key: Buffer.from('ms2') } },
+  });
+
+  // Re-open store fresh from MongoDB to verify BufferJSON + fromObject deserialization.
+  const reopened = await useMongoAuthState(waAuth, '201012345678');
+  const got = await reopened.state.keys.get('session', ['123@s.whatsapp.net']);
+  assert.equal(Buffer.from(got['123@s.whatsapp.net']).toString(), 'session-bytes');
+
+  const gotSync = await reopened.state.keys.get('app-state-sync-key', ['k1']);
+  assert.equal(Buffer.from(gotSync.k1.keyData).toString(), 'secret-sync-key');
+
+  const ids = [];
+  for await (const id of reopened.state.keys.listIds('message-secret')) {
+    ids.push(id);
+  }
+  assert.deepEqual(ids.sort(), ['m1', 'm2']);
+
+  await reopened.state.keys.set({ 'message-secret': { m1: null } });
+  const idsAfterDelete = [];
+  for await (const id of reopened.state.keys.listIds('message-secret')) {
+    idsAfterDelete.push(id);
+  }
+  assert.deepEqual(idsAfterDelete, ['m2']);
+
+  await reopened.state.keys.clear();
+  assert.ok(await waAuth.findOne({ _id: '201012345678:creds' }));
+  assert.equal(await waAuth.findOne({ _id: '201012345678:keys:message-secret:m2' }), null);
+});
+
+test('bridge & media: media-only gate, broadcasts, wrapped media, LID, >10MB photo, >50MB guard, race lock, 400 recovery', async () => {
+  const db = createMockDb();
+  const phone = '201012345678';
+  const groupId = -1001234567890;
+  await db.accounts.updateOne(
+    { _id: phone },
+    { $set: { tgGroupChatId: groupId, status: 'active' } },
+    { upsert: true },
+  );
+
+  let failThreadOnce = true;
+  const bot = createMockBot({
+    async sendPhoto(chatId, file, opts) {
+      if (failThreadOnce && opts?.message_thread_id === 101) {
+        failThreadOnce = false;
+        const err = new Error('Bad Request: message thread not found');
+        err.error_code = 400;
+        err.description = 'Bad Request: message thread not found';
+        throw err;
+      }
+      await consumeInputFile(file);
+    },
+    async sendVideo(_c, file) {
+      await consumeInputFile(file);
+    },
+    async sendVoice(_c, file) {
+      await consumeInputFile(file);
+    },
+    async sendDocument(_c, file) {
+      await consumeInputFile(file);
+    },
+    async sendSticker(_c, file) {
+      await consumeInputFile(file);
+    },
+  });
+
+  let streamSizeToYield = 16;
+  const mediaUploader = createMediaUploader({
+    bot,
+    downloadFn: async () => Readable.from([Buffer.alloc(streamSizeToYield, 65)]),
+  });
+  const bridge = createBridge({ db, bot, mediaUploader });
+  const sock = { groupMetadata: async () => ({ subject: 'Friends Group' }) };
+
+  // 1. Text-only & reply-text messages must be ignored before creating any topic.
+  await bridge.handleIncomingMessage(phone, sock, {
+    key: { remoteJid: '201111111111@s.whatsapp.net', fromMe: false },
+    pushName: 'Alice',
+    message: { conversation: 'hello text' },
+  });
+  await bridge.handleIncomingMessage(phone, sock, {
+    key: { remoteJid: '201111111111@s.whatsapp.net', fromMe: true },
+    message: { extendedTextMessage: { text: 'reply text' } },
+  });
+  await bridge.handleIncomingMessage(phone, sock, {
+    key: { remoteJid: 'status@broadcast', fromMe: false },
+    message: { imageMessage: { mimetype: 'image/jpeg', fileLength: 100 } },
+  });
+  await bridge.handleIncomingMessage(phone, sock, {
+    key: { remoteJid: '12345@newsletter', fromMe: false },
+    message: { imageMessage: { mimetype: 'image/jpeg', fileLength: 100 } },
+  });
+  assert.equal(bot.calls.length, 0);
+
+  // 2. Photo message on a fresh chat hits simulated 400 thread-not-found once, recreates topic, retries.
+  await bridge.handleIncomingMessage(phone, sock, {
+    key: { remoteJid: '201111111111@s.whatsapp.net', fromMe: false },
+    pushName: 'Alice',
+    message: {
+      viewOnceMessageV2: {
+        message: {
+          imageMessage: { mimetype: 'image/jpeg', fileLength: 16, caption: 'See this' },
+        },
+      },
+    },
+  });
+  const topicsCreated = bot.calls.filter((c) => c.method === 'createForumTopic');
+  assert.equal(topicsCreated.length, 2);
+  const photoCall = bot.calls.find((c) => c.method === 'sendPhoto');
+  assert.ok(photoCall);
+  assert.match(photoCall.opts.caption, /<b>Alice<\/b>\nSee this/);
+
+  // 3. Concurrent burst of 5 media messages (incoming + fromMe + LID + >10MB image + sticker) to one new chat creates ONLY 1 topic.
+  bot.calls.length = 0;
+  await Promise.all([
+    bridge.handleIncomingMessage(phone, sock, {
+      key: {
+        remoteJid: '99999999@lid',
+        remoteJidAlt: '201555555555@s.whatsapp.net',
+        fromMe: true,
+      },
+      message: {
+        ephemeralMessage: {
+          message: { videoMessage: { mimetype: 'video/mp4', fileLength: 16, caption: 'My vid' } },
+        },
+      },
+    }),
+    bridge.handleIncomingMessage(phone, sock, {
+      key: {
+        remoteJid: '99999999@lid',
+        remoteJidAlt: '201555555555@s.whatsapp.net',
+        fromMe: false,
+      },
+      pushName: 'Bob',
+      message: { audioMessage: { mimetype: 'audio/ogg; codecs=opus', ptt: true, fileLength: 16 } },
+    }),
+    bridge.handleIncomingMessage(phone, sock, {
+      key: {
+        remoteJid: '99999999@lid',
+        remoteJidAlt: '201555555555@s.whatsapp.net',
+        fromMe: false,
+      },
+      pushName: 'Bob',
+      message: {
+        imageMessage: { mimetype: 'image/png', fileLength: MAX_TG_PHOTO_BYTES + 100 },
+      },
+    }),
+    bridge.handleIncomingMessage(phone, sock, {
+      key: {
+        remoteJid: '99999999@lid',
+        remoteJidAlt: '201555555555@s.whatsapp.net',
+        fromMe: false,
+      },
+      pushName: 'Bob',
+      message: {
+        documentWithCaptionMessage: {
+          message: {
+            documentMessage: { mimetype: 'application/pdf', fileName: 'spec.pdf', fileLength: 16 },
+          },
+        },
+      },
+    }),
+    bridge.handleIncomingMessage(phone, sock, {
+      key: {
+        remoteJid: '99999999@lid',
+        remoteJidAlt: '201555555555@s.whatsapp.net',
+        fromMe: false,
+      },
+      pushName: 'Bob',
+      message: { stickerMessage: { mimetype: 'image/webp', fileLength: 16 } },
+    }),
+  ]);
+
+  assert.equal(bot.calls.filter((c) => c.method === 'createForumTopic').length, 1);
+  const videoCall = bot.calls.find((c) => c.method === 'sendVideo');
+  assert.match(videoCall.opts.caption, /<b>\[You\]<\/b>/);
+  assert.ok(bot.calls.find((c) => c.method === 'sendVoice'));
+  assert.equal(bot.calls.filter((c) => c.method === 'sendDocument').length, 2); // >10MB image + PDF doc
+  const stickerCall = bot.calls.find((c) => c.method === 'sendSticker');
+  assert.equal(stickerCall.opts.caption, undefined);
+
+  // 4. fileLength > 50MB skips download and sends warning text.
+  bot.calls.length = 0;
+  let downloaded = false;
+  const noDownloadUploader = createMediaUploader({
+    bot,
+    downloadFn: async () => {
+      downloaded = true;
+      return Readable.from([]);
+    },
+  });
+  const noDownloadBridge = createBridge({ db, bot, mediaUploader: noDownloadUploader });
+  await noDownloadBridge.handleIncomingMessage(phone, sock, {
+    key: { remoteJid: '201111111111@s.whatsapp.net', fromMe: false },
+    pushName: 'Alice',
+    message: {
+      documentMessage: {
+        fileName: 'huge.zip',
+        mimetype: 'application/zip',
+        fileLength: MAX_TG_FILE_BYTES + 1024,
+      },
+    },
+  });
+  assert.equal(downloaded, false);
+  const warnMsg = bot.calls.find((c) => c.method === 'sendMessage');
+  assert.match(warnMsg.text, /huge\.zip/);
+
+  // 5. Missing fileLength streaming > 50MB aborts via createByteLimitTransform and sends warning.
+  bot.calls.length = 0;
+  streamSizeToYield = MAX_TG_FILE_BYTES + 512;
+  await bridge.handleIncomingMessage(phone, sock, {
+    key: { remoteJid: '201111111111@s.whatsapp.net', fromMe: false },
+    pushName: 'Alice',
+    message: { documentMessage: { fileName: 'sneaky.bin', mimetype: 'application/octet-stream' } },
+  });
+  const streamWarn = bot.calls.find((c) => c.method === 'sendMessage');
+  assert.match(streamWarn.text, /sneaky\.bin/);
+
+  // Verify extractMediaInfo returns null for plain text
+  assert.equal(extractMediaInfo({ message: { conversation: 'hi' } }), null);
+});
+
+test('tgBot: admin-only guard, /add, /setgroup validation, /accounts & delete callback', async () => {
+  const db = createMockDb();
+  const adminId = 555001;
+  const tgApiCalls = [];
+  const waCalls = [];
+  const cacheCalls = [];
+
+  const mockBot = new Bot('123:test', {
+    botInfo: {
+      id: 999,
+      is_bot: true,
+      first_name: 'TeleWa',
+      username: 'telewa_bot',
+      can_join_groups: true,
+      can_read_all_group_messages: false,
+      supports_inline_queries: false,
+      can_connect_to_business: false,
+      has_main_web_app: false,
+    },
+  });
+
+  let forumFlag = false;
+  mockBot.api.config.use(async (_prev, method, payload) => {
+    tgApiCalls.push({ method, payload });
+    if (method === 'getChat') {
+      return { ok: true, result: { id: payload.chat_id, type: 'supergroup', is_forum: forumFlag, title: 'WA Archive' } };
+    }
+    if (method === 'getChatMember') {
+      return { ok: true, result: { status: 'administrator', can_manage_topics: true } };
+    }
+    return { ok: true, result: true };
+  });
+
+  const waManager = {
+    async startSession(phone, opts) {
+      waCalls.push({ action: 'start', phone, opts });
+      await db.accounts.updateOne(
+        { _id: phone },
+        { $set: { status: 'pairing' }, $setOnInsert: { tgGroupChatId: null } },
+        { upsert: true },
+      );
+    },
+    async listStatuses() {
+      return [{ phone: '201012345678', tgGroupChatId: -100999, dbStatus: 'active', liveStatus: 'connected' }];
+    },
+    async deleteSession(phone) {
+      waCalls.push({ action: 'delete', phone });
+    },
+  };
+
+  const bridge = {
+    setGroupCache(phone, chatId) {
+      cacheCalls.push({ action: 'set', phone, chatId });
+    },
+    clearAccountCache(phone) {
+      cacheCalls.push({ action: 'clear', phone });
+    },
+  };
+
+  createTgBot({ bot: mockBot, adminId, db, waManager, bridge });
+
+  const makeMsgUpdate = (userId, text) => ({
+    update_id: tgApiCalls.length + 1,
+    message: {
+      message_id: 1,
+      date: 1700000000,
+      chat: { id: userId, type: 'private' },
+      from: { id: userId, is_bot: false, first_name: 'User' },
+      text,
+      entities: text.startsWith('/')
+        ? [{ offset: 0, length: text.split(' ')[0].length, type: 'bot_command' }]
+        : [],
+    },
+  });
+
+  // Non-admin user must be silently ignored.
+  await mockBot.handleUpdate(makeMsgUpdate(111222, '/add 201012345678'));
+  assert.equal(waCalls.length, 0);
+  assert.equal(tgApiCalls.length, 0);
+
+  // Admin /add triggers pairingMode.
+  await mockBot.handleUpdate(makeMsgUpdate(adminId, '/add 201012345678'));
+  assert.deepEqual(waCalls[0], {
+    action: 'start',
+    phone: '201012345678',
+    opts: { pairingMode: true },
+  });
+
+  // /setgroup rejects non-forum supergroup.
+  await mockBot.handleUpdate(makeMsgUpdate(adminId, '/setgroup 201012345678 -100999'));
+  assert.match(tgApiCalls.at(-1).payload.text, /Forum Topics enabled/);
+
+  // /setgroup accepts forum supergroup with manage topics permission.
+  forumFlag = true;
+  await mockBot.handleUpdate(makeMsgUpdate(adminId, '/setgroup 201012345678 -100999'));
+  assert.deepEqual(cacheCalls[0], { action: 'set', phone: '201012345678', chatId: -100999 });
+  assert.equal((await db.accounts.findOne({ _id: '201012345678' })).tgGroupChatId, -100999);
+
+  // /accounts sends inline keyboard, and confirm_del callback deletes session.
+  await mockBot.handleUpdate(makeMsgUpdate(adminId, '/accounts'));
+  assert.ok(tgApiCalls.at(-1).payload.reply_markup.inline_keyboard.length > 0);
+
+  await mockBot.handleUpdate({
+    update_id: 99,
+    callback_query: {
+      id: 'cb1',
+      from: { id: adminId, is_bot: false, first_name: 'Admin' },
+      chat_instance: 'ci',
+      data: 'confirm_del:201012345678',
+    },
+  });
+  assert.deepEqual(waCalls.at(-1), { action: 'delete', phone: '201012345678' });
+  assert.deepEqual(cacheCalls.at(-1), { action: 'clear', phone: '201012345678' });
+});
+
+test('index: keep-alive HTTP server returns 200 OK', async () => {
+  const server = createKeepAliveServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const { port } = server.address();
+    const res = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), 'OK');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
